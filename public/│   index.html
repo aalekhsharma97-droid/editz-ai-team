@@ -76,14 +76,14 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--blue);outline-o
 <header>
   <div class="ht"><b>Editz AI Team · Voice meeting</b><span id="part">Not started</span></div>
   <div id="timer"><i></i><span id="tt">00:00</span></div>
-  <button class="sm" id="cfg">AI key</button><button class="sm" id="chk">System check</button>
+  <button class="sm" id="cfg">Setup</button><button class="sm" id="chk">System check</button>
 </header>
 <div class="strip">
   <div class="seg" role="group" aria-label="Meeting language"><button id="lhi" class="on">हिन्दी</button><button id="len">English</button></div>
   <div id="info">Checking this device…</div>
 </div>
 <main id="grid"></main>
-<div id="sub" aria-live="polite"><small>Subtitles</small>Tap AI key to add your Claude API key, check System check, then tap Start Meeting.</div>
+<div id="sub" aria-live="polite"><small>Subtitles</small>Tap Setup to enter your passcode, then Start Meeting.</div>
 <form id="say"><input id="txt" placeholder="Type to the team (if the mic is unavailable)" autocomplete="off" disabled><button disabled>Send</button></form>
 <footer>
   <button class="cb g" id="bs" disabled><b>🎥</b>Start</button>
@@ -108,7 +108,7 @@ const ALL=[...AG,LEAD],AGI=Object.fromEntries(ALL.map(a=>[a.id,a]));
 const ROLES={lead:'Team Leader: coordinates, greets, asks the Boss for topic, niche or free gift, wraps up',res:'Research Agent: why hit reels work (frame 1, hook, format, length, CTA) and ideas; never invents view counts',scr:'Script Agent: 20 to 40 second scripts, caption, pinned comment, YouTube Shorts title',voi:'Voice Agent: ElevenLabs-ready voiceover text, numbers as words',vis:"Visual Agent: Google Flow image and video prompts from the Boss's own product photo",edi:"Editor Agent: edit plan and steps in Instagram's free Edits app",dm:'DM Agent: comment-to-DM flow, keyword, welcome DM, free gift'};
 const synth='speechSynthesis' in window?window.speechSynthesis:null;
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
-const S={live:false,lang:'hi',map:{},muted:false,tok:0,speak:null,audio:false,busy:false,listening:false,hearing:false,perm:'',ai:false,dict:null,checked:true,key:"",model:"claude-haiku-5-5",hist:[],T:[],t:0,iv:null,rec:null,ctl:null,micNote:'',blocked:false};
+const S={live:false,lang:'hi',map:{},muted:false,tok:0,speak:null,audio:false,busy:false,listening:false,hearing:false,perm:'',ai:false,dict:null,checked:false,pass:"",el:[],emap:{},eok:false,gok:false,srv:"",eerr:"",hist:[],T:[],t:0,iv:null,rec:null,ctl:null,micNote:'',blocked:false};
 
 /* avatars */
 function av(a,i){
@@ -130,16 +130,14 @@ const lc=v=>(v.lang||'').toLowerCase().replace('_','-');
 function pool(code){const seen=new Set();return (synth?synth.getVoices():[]).filter(v=>{if(!lc(v).startsWith(code)||seen.has(v.name))return false;seen.add(v.name);return true}).sort((a,b)=>(+/-in/.test(lc(b))-+/-in/.test(lc(a)))||(+!!b.localService-+!!a.localService))}
 function assign(){const p=pool(S.lang),m={};ALL.forEach((a,i)=>{m[a.id]=p.length?{v:p[i%p.length],shared:i>=p.length}:null});S.map=m}
 const LN=()=>S.lang==='hi'?'Hindi':'English';
-function vtext(a){const m=S.map[a.id];if(!synth)return 'No speech support: subtitles only';if(!m)return `No ${LN()} voice: subtitles only`;return m.v.name.slice(0,24)+(m.shared?' · shared voice':' · own voice')}
+function vtext(a){const e=S.emap[a.id];if(S.eok&&e)return 'ElevenLabs: '+e.v.name.slice(0,20)+(e.shared?' · shared':' · own voice');const m=S.map[a.id];if(!synth)return 'No voice available';if(!m)return `No ${LN()} device voice: subtitles only`;return 'Device voice: '+m.v.name.slice(0,18)}
 function info(){
  const el=$('#info');el.className='';let t;
- if(!synth){el.className='bad';t='SpeechSynthesis is not available here, so agents cannot speak aloud. Open System check.'}
- else{const n=synth.getVoices().length,p=pool(S.lang).length;t=`${n} voices detected · ${LN()}: ${p}.`;
-  if(!n){el.className='warn';t='No voices reported yet. Open System check.'}
-  else if(!p){el.className='warn';t+=` No ${LN()} voice, so agents show subtitles only. Install one in Android Settings › Text-to-speech.`}
-  else if(p<ALL.length)t+=` Some agents share a voice (pitch and speed differ).`}
- if(!S.ai){el.className='bad';t+=' Add your Claude API key (AI key button) to start.'}
- if(!window.isSecureContext){el.className='bad';t='Not a secure page: Chrome blocks the microphone and speech recognition. Serve this file over HTTPS or localhost. '+t}
+ if(!S.checked)t='Checking your server…';
+ else if(!S.ai){el.className='bad';t=S.srv||'Open Setup and enter your passcode.'}
+ else t='Gemini connected.';
+ if(S.checked&&S.ai)t+=S.eok?` ElevenLabs voices: ${S.el.length}.`:` ElevenLabs not ready (${S.eerr||'unknown'}): device voices are the fallback.`;
+ if(!window.isSecureContext){el.className='bad';t='Not a secure page. '+t}
  el.textContent=t;
 }
 
@@ -164,17 +162,38 @@ const clearT=()=>{S.T.forEach(clearTimeout);S.T=[]};
 const fmt=s=>String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0');
 
 /* speaking */
-function stopSpeech(){S.tok++;clearT();synth&&synth.cancel();S.speak=null;S.audio=false}
-function speakOne(a,text,my){return new Promise(res=>{
+function stopSpeech(){S.tok++;clearT();synth&&synth.cancel();stopAudio();S.speak=null;S.audio=false}
+const SILENT='data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=';
+const player=new Audio();let curURL='';
+const PH=()=>({'content-type':'application/json','x-app-passcode':encodeURIComponent(S.pass)});
+function stopAudio(){try{player.onended=player.onerror=player.ontimeupdate=player.onplaying=null;player.pause()}catch(e){}}
+async function eleven(a,text){
+ const e=S.emap[a.id];if(!S.eok||!e)return null;
+ const r=await fetch('/api/tts',{method:'POST',headers:PH(),body:JSON.stringify({voiceId:e.v.voice_id,text})});
+ if(!r.ok){let m='';try{m=(await r.json()).error||''}catch(_){}throw new Error('ElevenLabs '+r.status+(m?' ('+m+')':''))}
+ return await r.blob();
+}
+function speakOne(a,text,my){return new Promise(async res=>{
  if(my!==S.tok)return res();
- const m=S.map[a.id],real=!!(synth&&m&&!S.muted);S.speak=a.id;S.audio=real;
- sub(a,text,0,real?'speaking':(S.muted?'audio muted, subtitles only':'no voice available, subtitles only'));render();
- let fin=false;const done=()=>{if(fin)return;fin=true;clearT();res()};
+ S.speak=a.id;S.audio=false;let fin=false,why='';const done=()=>{if(fin)return;fin=true;clearT();res()};
+ sub(a,text,0,S.muted?'audio muted, subtitles only':'preparing voice…');render();
+ if(!S.muted&&S.eok){
+  try{const blob=await eleven(a,text);if(my!==S.tok)return done();
+   if(blob){if(curURL)URL.revokeObjectURL(curURL);curURL=URL.createObjectURL(blob);stopAudio();player.src=curURL;
+    player.onplaying=()=>{S.audio=true;render()};
+    player.ontimeupdate=()=>{if(my===S.tok&&player.duration)sub(a,text,Math.floor(text.length*player.currentTime/player.duration),'speaking · ElevenLabs')};
+    player.onended=done;player.onerror=()=>{msg('Audio could not play. Tap Start again to unlock sound.',1);done()};
+    await player.play();S.T.push(setTimeout(done,60000));return}
+  }catch(err){why=' · '+err.message+', using device voice'}
+ }
+ if(my!==S.tok)return done();
+ const m=S.map[a.id],real=!!(synth&&m&&!S.muted);S.audio=real;
+ sub(a,text,0,real?'speaking · device voice'+why:(S.muted?'audio muted, subtitles only':'no voice available, subtitles only'+why));render();
  if(!real){S.T.push(setTimeout(done,Math.max(2500,text.length*(S.lang==='hi'?95:68))));return}
  synth.cancel();
  S.T.push(setTimeout(()=>{if(my!==S.tok)return;
   const u=new SpeechSynthesisUtterance(text);window._u=u;u.voice=m.v;u.lang=m.v.lang;u.pitch=a.pitch;u.rate=a.rate;
-  u.onboundary=e=>{if(my!==S.tok||e.name==='sentence')return;const r=text.slice(e.charIndex),k=r.search(/\s/);sub(a,text,e.charIndex+(e.charLength||(k<0?r.length:k)),'speaking')};
+  u.onboundary=e=>{if(my!==S.tok||e.name==='sentence')return;const r=text.slice(e.charIndex),k=r.search(/\s/);sub(a,text,e.charIndex+(e.charLength||(k<0?r.length:k)),'speaking · device voice')};
   u.onend=done;
   u.onerror=e=>{if(e.error&&e.error!=='canceled'&&e.error!=='interrupted'){S.audio=false;msg('Speech failed: '+e.error+'. Subtitles continue.',1);render()}done()};
   synth.speak(u);S.T.push(setTimeout(done,text.length*150+7000))},100));
@@ -192,21 +211,4 @@ Rules:
 - Each text is spoken aloud: max 2 short sentences (under 35 words), plain words, no markdown, lists, emojis or URLs.
 - Language: ${hi?'Hindi in Devanagari script, keeping English words like reel, hook, caption, script in Latin letters. Never use Roman Hindi.':'simple English.'}
 - Never invent facts, prices, view counts or tool claims; if unsure, say the Boss should verify. Only own or licensed clips, music and photos. Mention Instagram's AI info label when AI visuals are involved.
-- This is a voice meeting: give the key point aloud, and say the full written version can be prepared separately if the Boss wants it. You cannot post, send DMs or spend credits.
-Conversation so far:
-${S.hist.slice(-14).join('\n')}
-Reply now as JSON.`;
-}
-const AIERR={auth:'Claude rejected the API key. Check it in AI key.',rate_limited:'Too many requests, or no API credit. Wait, or check your Anthropic billing.',network:'Could not reach api.anthropic.com. Check your internet.',bad_model:'The request was rejected. Check the model name in AI key.',cancelled:'Cancelled.'};
-async function ask(line){
- S.hist.push(line);S.busy=true;S.ctl=new AbortController();render();msg('The team is thinking… (waiting for Claude)');
- try{
-  const r=await callAI(prompt(),S.ctl.signal);
-  const rep=((r&&r.replies)||[]).filter(x=>x&&AGI[x.agent]&&typeof x.text==='string'&&x.text.trim()).slice(0,3);
-  if(!rep.length)throw{code:'empty'};
-  rep.forEach(x=>S.hist.push(AGI[x.agent].n+': '+x.text));
-  S.busy=false;render();play(rep);
- }catch(e){S.busy=false;render();if(e&&e.code==='cancelled')return;msg(AIERR[e&&e.code]||('The AI did not give a usable answer ('+((e&&e.code)||'error')+'). Try again.'),1)}
-}
-function sendBoss(t){t=t.trim();if(!t||!S.live)return;stopSpeech();sub({n:'You (Boss)',c:'#2d8cff'},t,t.length,'sent to the team');ask('Boss: '+t)}
-
+- This is a voice meeting: give the key point aloud, and say the full written version can be prepared separately if the Boss wants i
